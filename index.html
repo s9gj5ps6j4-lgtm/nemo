@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Копилка</title>
+<meta name="claude:search" content="Простая копилка. Вводишь доход за месяц, траты за месяц и сколько стоит цель. Сайт считает, сколько остаётся в месяц, за сколько месяцев накопишь и сколько откладывать, чтобы успеть к сроку. Есть таблица по месяцам и сохранение в Excel.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#6b7385;--accent:#2f6fed;--bad:#d93a3a;--ok:#1f9d55;--line:#e3e6ec;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171f;--card:#1e2330;--text:#eceff5;--muted:#98a0b3;--accent:#5b8cff;--bad:#ff6b6b;--ok:#4cd08a;--line:#2d3345}}
+:root[data-theme="dark"]{--bg:#14171f;--card:#1e2330;--text:#eceff5;--muted:#98a0b3;--accent:#5b8cff;--bad:#ff6b6b;--ok:#4cd08a;--line:#2d3345}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:16px}
+h1{font-size:24px;margin:4px 0 4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+label{display:block;margin-top:12px;font-weight:600}
+label small{display:block;font-weight:400}
+input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);width:100%;box-sizing:border-box;margin-top:4px}
+button{background:var(--accent);color:#fff;border:0;font-weight:600;margin-top:12px}
+small,.muted{color:var(--muted)}
+.big{font-weight:700;font-size:18px;margin-top:10px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+.scroll{max-height:320px;overflow:auto;margin-top:8px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+<h1>Копилка</h1>
+<p class="muted">Считаем только за месяц. Заполни поля, остальное сайт сделает сам.</p>
+
+<div class="card">
+  <label for="income">Доход в месяц, ₸ <small>стипендия,зарплата и всё, что получаешь за месяц</small></label>
+  <input id="income" type="number" inputmode="numeric" placeholder="Например, 63000">
+  <label for="spend">Траты в месяц, ₸ <small>еда, проезд и всё остальное</small></label>
+  <input id="spend" type="number" inputmode="numeric" placeholder="Например, 25000">
+  <label for="name">На что копим</label>
+  <input id="name" placeholder="Например, компьютер">
+  <label for="goal">Сколько это стоит, ₸</label>
+  <input id="goal" type="number" inputmode="numeric" placeholder="Например, 400000">
+  <label for="term">За сколько месяцев хочешь накопить <small>можно не заполнять</small></label>
+  <input id="term" type="number" inputmode="numeric" placeholder="Например, 12">
+</div>
+
+<div class="card" id="result"></div>
+
+<div class="card">
+  <b>Накопления по месяцам</b>
+  <div class="scroll" id="table"></div>
+  <button id="export">Сохранить в Excel (csv)</button>
+  <div id="msg" class="bad"></div>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const num = id => Number($(id).value) || 0;
+const money = x => Math.round(x).toLocaleString("ru-RU") + " ₸";   // 400000 -> «400 000 ₸»
+const IDS = ["income", "spend", "name", "goal", "term"];
+let plan = [];    // таблица по месяцам: [номер месяца, накоплено, осталось]
+
+function esc(t) {   // защита: название не должно ломать страницу
+  return t.replace(/[&<>"]/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[ch]));
+}
+
+// вспоминаем, что вводили в прошлый раз
+try {
+  const saved = JSON.parse(localStorage.getItem("kopilka")) || {};
+  IDS.forEach(id => { if (saved[id] !== undefined) $(id).value = saved[id]; });
+} catch (e) {}
+
+function calc() {
+  try {
+    const s = {};
+    IDS.forEach(id => s[id] = $(id).value);
+    localStorage.setItem("kopilka", JSON.stringify(s));
+  } catch (e) {}
+
+  const income = num("income"), spend = num("spend"), goal = num("goal"), term = num("term");
+  const name = $("name").value.trim() || "цель";
+  plan = [];
+
+  if (income <= 0 || goal <= 0) {
+    $("result").innerHTML = "<small>Введи доход в месяц и сколько стоит цель, и я всё посчитаю.</small>";
+    $("table").innerHTML = "";
+    return;
+  }
+
+  const left = income - spend;       // сколько остаётся в месяц
+  let html = `<div>1) Остаётся в месяц: ${money(income)} − ${money(spend)} = <b class="${left > 0 ? "ok" : "bad"}">${money(left)}</b></div>`;
+  let months = 0;
+
+  if (left > 0) {
+    months = Math.ceil(goal / left);   // округляем вверх: 10,5 месяца = 11
+    const d = new Date();
+    d.setMonth(d.getMonth() + months);
+    html += `<div>2) Сколько месяцев копить: ${money(goal)} / ${money(left)} = ${(goal / left).toFixed(1).replace(".", ",")}, округляем вверх: <b>${months} мес.</b></div>`;
+    html += `<div class="big ok">На «${esc(name)}» накопишь примерно к ${d.toLocaleDateString("ru-RU", {day: "numeric", month: "long", year: "numeric"})}</div>`;
+  } else {
+    html += `<div class="big bad">Траты не меньше дохода, копить не получится. Нужно сократить траты.</div>`;
+  }
+
+  if (term > 0) {
+    const need = goal / term;          // сколько откладывать в месяц, чтобы успеть
+    html += `<div style="margin-top:12px">Чтобы успеть за ${term} мес.: ${money(goal)} / ${term} = <b>${money(need)} в месяц</b>.</div>`;
+    html += left >= need
+      ? `<div class="ok">Тебе хватает, остаётся запас ${money(left - need)} в месяц.</div>`
+      : `<div class="bad">Не хватает ${money(need - left)} в месяц: сократи траты на эту сумму или продли срок.</div>`;
+  }
+  $("result").innerHTML = html;
+
+  if (months > 0) {
+    for (let k = 1; k <= Math.min(months, 120); k++) {
+      const saved = Math.min(left * k, goal);
+      plan.push([k, Math.round(saved), Math.round(goal - saved)]);
+    }
+    $("table").innerHTML = "<table><tr><th>Месяц</th><th>Накоплено</th><th>Осталось</th></tr>" +
+      plan.map(r => `<tr><td>${r[0]}</td><td>${money(r[1])}</td><td>${money(r[2])}</td></tr>`).join("") + "</table>" +
+      (months > 120 ? "<small>Показаны первые 120 месяцев.</small>" : "");
+  } else {
+    $("table").innerHTML = "<small>Таблицы пока нет: сначала сократи траты.</small>";
+  }
+}
+
+$("export").onclick = () => {
+  if (!plan.length) { $("msg").textContent = "Пока нечего сохранять: заполни поля выше."; return; }
+  $("msg").textContent = "";
+  let text = "Месяц;Накоплено, ₸;Осталось до цели, ₸\n";    // первая строка - названия столбцов
+  plan.forEach(r => { text += r.join(";") + "\n"; });
+  const blob = new Blob(["\ufeff" + text], {type: "text/csv;charset=utf-8"});   // файл в памяти
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "kopilka.csv";
+  link.click();                                                                  // нажимаем невидимую ссылку
+};
+
+IDS.forEach(id => $(id).addEventListener("input", calc));
+calc();
+</script>
+</body>
+</html>
